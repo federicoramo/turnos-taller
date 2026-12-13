@@ -1,0 +1,19 @@
+{
+  "name": "@turnos/database",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prisma schema y migraciones SQL del sistema de turnos",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.0.0"
+  },
+  "devDependencies": {
+    "pg": "^8.23.1",
+    "prisma": "^6.0.0",
+    "typescript": "^5.9.0"
+  }
+}

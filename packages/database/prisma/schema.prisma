@@ -1,0 +1,347 @@
+// Sistema de turnos — modelo de datos (Fase 2)
+// Convenciones:
+//  - Instantes siempre @db.Timestamptz (UTC en la DB). Nunca DateTime sin zona para instantes.
+//  - Horarios semanales en minutos desde medianoche local del negocio (0..1440), ver WeeklyAvailability.
+//  - Dinero en centavos (priceCents), nunca float.
+//  - La restricción de exclusión anti-superposición no es expresable en Prisma:
+//    vive en la migración SQL 20261210000000_init (regla 2 del enunciado).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  administrador
+  recepcionista
+  profesional
+  cliente
+}
+
+enum Weekday {
+  MON
+  TUE
+  WED
+  THU
+  FRI
+  SAT
+  SUN
+}
+
+enum AppointmentStatus {
+  pendiente
+  confirmado
+  cancelado
+  completado
+  ausente
+}
+
+enum AppointmentSource {
+  publica
+  staff
+}
+
+enum ReminderChannel {
+  email
+  whatsapp
+}
+
+enum ReminderStatus {
+  pendiente
+  enviando
+  enviado
+  fallido
+  omitido
+  incierto
+  cancelado
+}
+
+enum ReminderAttemptOutcome {
+  enviado
+  fallido
+  incierto
+}
+
+enum AuthTokenPurpose {
+  magic_login
+  sesion
+  gestion_turno
+}
+
+model BusinessSettings {
+  id                  Int      @id @default(1)
+  name                String   @default("Negocio") @db.VarChar(160)
+  timezone            String   @default("America/Argentina/Buenos_Aires") @db.VarChar(80)
+  bufferMinutes       Int      @default(0) @map("buffer_minutes")
+  cancellationLeadMinutes Int  @default(1440) @map("cancellation_lead_minutes")
+  reminderLeadMinutes Int[]    @default([2880, 120]) @map("reminder_lead_minutes")
+  createdAt           DateTime @default(now()) @updatedAt @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("business_settings")
+}
+
+model User {
+  id              String    @id @default(uuid()) @db.Uuid
+  email           String    @unique @db.VarChar(320)
+  passwordHash    String?   @map("password_hash") @db.Text
+  role            Role
+  isActive        Boolean   @default(true) @map("is_active")
+  lastLoginAt     DateTime? @map("last_login_at") @db.Timestamptz(6)
+  clientId        String?   @unique @map("client_id") @db.Uuid
+  professionalId  String?   @unique @map("professional_id") @db.Uuid
+  client          Client?       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  professional    Professional? @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  createdAppointments Appointment[]            @relation("AppointmentCreatedBy")
+  statusChanges       AppointmentStatusHistory[] @relation("StatusChangedBy")
+  blocksCreated       TimeBlock[]              @relation("TimeBlockCreatedBy")
+  authTokens          AuthToken[]
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("users")
+}
+
+model Client {
+  id                 String    @id @default(uuid()) @db.Uuid
+  fullName           String    @map("full_name") @db.VarChar(160)
+  email              String    @unique @db.VarChar(320)
+  phone              String    @db.VarChar(40)
+  whatsappOptIn      Boolean   @default(false) @map("whatsapp_opt_in")
+  whatsappOptedInAt  DateTime? @map("whatsapp_opted_in_at") @db.Timestamptz(6)
+  notes              String?   @db.Text
+  user               User?
+  appointments       Appointment[]
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("clients")
+}
+
+model Professional {
+  id        String   @id @default(uuid()) @db.Uuid
+  fullName  String   @map("full_name") @db.VarChar(160)
+  email     String?  @unique @db.VarChar(320)
+  phone     String?  @db.VarChar(40)
+  active    Boolean  @default(true)
+  sortOrder Int      @default(0) @map("sort_order")
+  notes     String?  @db.Text
+  user      User?
+  services    ProfessionalService[]
+  schedules   WeeklyAvailability[]
+  blocks      TimeBlock[]
+  appointments Appointment[]
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("professionals")
+}
+
+model Service {
+  id              String   @id @default(uuid()) @db.Uuid
+  name            String   @unique @db.VarChar(160)
+  description     String?  @db.Text
+  durationMinutes Int      @map("duration_minutes")
+  priceCents      Int      @map("price_cents")
+  currency        String   @default("ARS") @db.VarChar(3)
+  active          Boolean  @default(true)
+  professionals   ProfessionalService[]
+  appointments    Appointment[]
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("services")
+}
+
+model VehicleType {
+  id         String        @id @default(uuid()) @db.Uuid
+  name       String        @unique @db.VarChar(80)
+  multiplier Float         @default(1.0) @map("multiplier")
+  sortOrder  Int           @default(0) @map("sort_order")
+  active     Boolean       @default(true)
+  appointments Appointment[]
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("vehicle_types")
+}
+
+model ProfessionalService {
+  professionalId String       @map("professional_id") @db.Uuid
+  serviceId      String       @map("service_id") @db.Uuid
+  professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  service        Service      @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@id([professionalId, serviceId])
+  @@map("professional_services")
+}
+
+model WeeklyAvailability {
+  id             String       @id @default(uuid()) @db.Uuid
+  professionalId String       @map("professional_id") @db.Uuid
+  professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  weekday        Weekday
+  startMinute    Int          @map("start_minute")
+  endMinute      Int          @map("end_minute")
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([professionalId, weekday, startMinute])
+  @@index([professionalId, weekday])
+  @@map("weekly_availabilities")
+}
+
+model Holiday {
+  id        String   @id @default(uuid()) @db.Uuid
+  date      DateTime @unique @db.Date
+  name      String   @db.VarChar(160)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("holidays")
+}
+
+model TimeBlock {
+  id               String       @id @default(uuid()) @db.Uuid
+  professionalId   String       @map("professional_id") @db.Uuid
+  professional     Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  startsAt         DateTime     @map("starts_at") @db.Timestamptz(6)
+  endsAt           DateTime     @map("ends_at") @db.Timestamptz(6)
+  reason           String?      @db.VarChar(240)
+  createdByUserId  String?      @map("created_by_user_id") @db.Uuid
+  createdBy        User?        @relation("TimeBlockCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([professionalId, startsAt, endsAt])
+  @@map("time_blocks")
+}
+
+model Appointment {
+  id                  String              @id @default(uuid()) @db.Uuid
+  clientId            String              @map("client_id") @db.Uuid
+  client              Client              @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  professionalId      String              @map("professional_id") @db.Uuid
+  professional        Professional        @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+  serviceId           String              @map("service_id") @db.Uuid
+  service             Service             @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  vehicleTypeId       String?             @map("vehicle_type_id") @db.Uuid
+  vehicleType         VehicleType?        @relation(fields: [vehicleTypeId], references: [id], onDelete: SetNull)
+  source              AppointmentSource   @default(staff)
+  status              AppointmentStatus   @default(pendiente)
+  startsAt            DateTime            @map("starts_at") @db.Timestamptz(6)
+  endsAt              DateTime            @map("ends_at") @db.Timestamptz(6)
+  durationMinutes     Int                 @map("duration_minutes")
+  bufferAfterMinutes  Int                 @default(0) @map("buffer_after_minutes")
+  priceCents          Int                 @map("price_cents")
+  lateCancellationFeeCents Int            @default(0) @map("late_cancellation_fee_cents")
+  currency            String              @default("ARS") @db.VarChar(3)
+  version             Int                 @default(1)
+  notes               String?             @db.Text
+  createdByUserId     String?             @map("created_by_user_id") @db.Uuid
+  createdBy           User?               @relation("AppointmentCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  reminders           Reminder[]
+  statusHistory       AppointmentStatusHistory[]
+  authTokens          AuthToken[]
+  createdAt           DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([professionalId, startsAt])
+  @@index([clientId, startsAt])
+  @@index([status, startsAt])
+  @@map("appointments")
+}
+
+model AppointmentStatusHistory {
+  id              String            @id @default(uuid()) @db.Uuid
+  appointmentId   String            @map("appointment_id") @db.Uuid
+  appointment     Appointment       @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  fromStatus      AppointmentStatus? @map("from_status")
+  toStatus        AppointmentStatus @map("to_status")
+  changedByUserId String?           @map("changed_by_user_id") @db.Uuid
+  changedBy       User?             @relation("StatusChangedBy", fields: [changedByUserId], references: [id], onDelete: SetNull)
+  reason          String?           @db.Text
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([appointmentId, createdAt])
+  @@map("appointment_status_history")
+}
+
+model Reminder {
+  id                 String   @id @default(uuid()) @db.Uuid
+  appointmentId      String   @map("appointment_id") @db.Uuid
+  appointment        Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  appointmentVersion Int      @map("appointment_version")
+  channel            ReminderChannel @default(email)
+  leadMinutes        Int      @map("lead_minutes")
+  scheduledFor       DateTime @map("scheduled_for") @db.Timestamptz(6)
+  status             ReminderStatus @default(pendiente)
+  attempts           Int      @default(0)
+  nextAttemptAt      DateTime? @map("next_attempt_at") @db.Timestamptz(6)
+  providerMessageId  String?  @map("provider_message_id") @db.VarChar(240)
+  sentAt             DateTime? @map("sent_at") @db.Timestamptz(6)
+  omissionReason     String?  @map("omission_reason") @db.VarChar(240)
+  lastError          String?  @map("last_error") @db.Text
+  attemptsLog        ReminderAttempt[]
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([appointmentId, appointmentVersion, channel, leadMinutes])
+  @@index([status, scheduledFor])
+  @@index([status, nextAttemptAt])
+  @@map("reminders")
+}
+
+model ReminderAttempt {
+  id                String                 @id @default(uuid()) @db.Uuid
+  reminderId        String                 @map("reminder_id") @db.Uuid
+  reminder          Reminder               @relation(fields: [reminderId], references: [id], onDelete: Cascade)
+  attemptNumber     Int                    @map("attempt_number")
+  outcome           ReminderAttemptOutcome?
+  startedAt         DateTime               @default(now()) @map("started_at") @db.Timestamptz(6)
+  finishedAt        DateTime?              @map("finished_at") @db.Timestamptz(6)
+  providerMessageId String?                @map("provider_message_id") @db.VarChar(240)
+  error             String?                @db.Text
+  createdAt         DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([reminderId, attemptNumber])
+  @@map("reminder_attempts")
+}
+
+model AuthToken {
+  id                String           @id @default(uuid()) @db.Uuid
+  userId            String?          @map("user_id") @db.Uuid
+  user              User?            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  appointmentId     String?          @map("appointment_id") @db.Uuid
+  appointment       Appointment?     @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  purpose           AuthTokenPurpose
+  appointmentVersion Int?            @map("appointment_version")
+  tokenHash         String           @unique @map("token_hash") @db.VarChar(64)
+  expiresAt         DateTime         @map("expires_at") @db.Timestamptz(6)
+  consumedAt        DateTime?        @map("consumed_at") @db.Timestamptz(6)
+  revokedAt         DateTime?        @map("revoked_at") @db.Timestamptz(6)
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([userId, expiresAt])
+  @@index([appointmentId, expiresAt])
+  @@map("auth_tokens")
+}
+
+model MailWebhookEvent {
+  id              String    @id @default(uuid()) @db.Uuid
+  provider        String    @db.VarChar(60)
+  externalEventId String    @map("external_event_id") @db.VarChar(240)
+  eventType       String    @map("event_type") @db.VarChar(120)
+  payload         Json      @db.JsonB
+  receivedAt      DateTime  @default(now()) @map("received_at") @db.Timestamptz(6)
+  processedAt     DateTime? @map("processed_at") @db.Timestamptz(6)
+  processingError String?   @map("processing_error") @db.Text
+
+  @@unique([provider, externalEventId])
+  @@map("mail_webhook_events")
+}

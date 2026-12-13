@@ -1,0 +1,97 @@
+# Infraestructura completa — Fase 7 (desarrollo y producción-like)
+# Uso: docker compose --env-file .env up -d --build
+# Requiere: .env con POSTGRES_PASSWORD, SESSION_SECRET, etc.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-turnos_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requerido}
+      POSTGRES_DB: ${POSTGRES_DB:-turnos_taller}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.api
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379
+      WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost}
+      SESSION_COOKIE_NAME: turnos_session
+      SESSION_TTL_DAYS: 7
+      MAGIC_LINK_TTL_MINUTES: 15
+      BUSINESS_TIMEZONE: America/Argentina/Buenos_Aires
+      # RESEND_API_KEY: ${RESEND_API_KEY:-}
+      # RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
+      # RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.worker
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379
+      BUSINESS_TIMEZONE: America/Argentina/Buenos_Aires
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
+      RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-}
+      RECONCILIATION_CRON: "0 * * * *"
+      RECONCILIATION_LOOKBACK_HOURS: 24
+      RECONCILIATION_BATCH_SIZE: 200
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../frontend
+      dockerfile: ../infra/Dockerfile.web
+    environment:
+      VITE_API_URL: /api
+    ports:
+      - "127.0.0.1:80:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
